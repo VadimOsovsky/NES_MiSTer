@@ -174,6 +174,11 @@ module MAPN163(     //signal descriptions in powerpak.v
 	output      [63:0]  SaveStateBus_Dout
 );
 
+localparam SAVESTATE_MODULES    = 3;
+wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
+wire [63:0] SS_MAP1, SS_MAP2, SS_MAP3;
+wire [63:0] SS_MAP1_BACK, SS_MAP2_BACK, SS_MAP3_BACK;
+
 assign exp6 = 0;
 
 reg [1:0] chr_en;
@@ -314,12 +319,10 @@ always@* begin
 	if(!chrain[13]) begin
 		ciram_ce=chrram && ~mapper210;
 		chrram_oe=neschr_rd;
-		chrram_we=neschr_wr & chrram;
 		ramchraout[10]=chrbank[10];
 	end else begin
 		ciram_ce=(&chrbank[17:15]) | mapper210;
 		chrram_oe=~ciram_ce & neschr_rd;
-		chrram_we=~ciram_ce & neschr_wr & chrram;
 		casez({mapper210,submapper1,mirror,cfg_vertical})
 			5'b0?_??_?: ramchraout[10] = chrbank[10];
 			//5'b0?_?1_?: ramchraout[10] = chrain[10];
@@ -331,6 +334,8 @@ always@* begin
 			5'b11_??_1: ramchraout[10] = chrain[10];
 		endcase
 	end
+	// CIRAM writes use vram_ce. Only cartridge RAM accepts external writes.
+	chrram_we=neschr_wr & ~ciram_ce & cfg_chrram;
 	ramchraout[11]=chrbank[11];
 	ramchraout[17:12]=chrbank[17:12] & cfg_chrmask[17:12];
 	ramchraout[18]=ciram_ce;
@@ -364,10 +369,6 @@ assign neschr_oe=0;
 assign neschrdout=0;
 
 // savestate
-localparam SAVESTATE_MODULES    = 3;
-wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
-wire [63:0] SS_MAP1, SS_MAP2, SS_MAP3;
-wire [63:0] SS_MAP1_BACK, SS_MAP2_BACK, SS_MAP3_BACK;	
 wire [63:0] SaveStateBus_Dout_active = SaveStateBus_wired_or[0] | SaveStateBus_wired_or[1] | SaveStateBus_wired_or[2];
 	
 eReg_SavestateV #(SSREG_INDEX_MAP1, 64'h0000000000000000) iREG_SAVESTATE_MAP1 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[0], SS_MAP1_BACK, SS_MAP1);  
@@ -405,6 +406,11 @@ module namco163_mixed (
 	output [7:0]  Savestate_MAPRAMReadData
 );
 
+localparam SAVESTATE_MODULES    = 2;
+wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
+wire [63:0] SS_MAP1;
+wire [63:0] SS_MAP1_BACK;
+
 reg disabled;
 
 always@(posedge clk) begin
@@ -422,11 +428,13 @@ assign SS_MAP1_BACK[0]    = disabled;
 assign SS_MAP1_BACK[63:1] = 63'b0; // free to be used
 
 //sound
-wire [10:0] n163_out;
+wire [15:0] n163_out;
+// On boards without expansion sound the 128 bytes can hold save data.
+wire no_sound = submapper == 1 || submapper == 2;
 
 namco163_sound n163
 (
-	clk, ce, enable, wren, addr_in, data_in, data_out, n163_out,
+	clk, ce, enable, disabled || no_sound, wren, addr_in, data_in, data_out, n163_out,
 	// savestates
 	SaveStateBus_Din, 
 	SaveStateBus_Adr,
@@ -442,17 +450,12 @@ namco163_sound n163
 	Savestate_MAPRAMReadData
 );
 
-//pdm #(10) pdm_mod(clk20, saturated, exp6);
-wire [9:0] saturated=n163_out[9:0] | {10{n163_out[10]}};    //this is still too quiet for the suggested 47k resistor, but more clipping will make some games sound bad
-wire [15:0] audio = {1'b0, saturated, 5'b0};
-wire [16:0] audio_mix = (!enable | disabled) ? {audio_in, 1'b0} : (submapper==5) ? (audio_in>>>2) + audio : (submapper==4) ? (audio_in>>>1) + audio : audio_in + audio;
-assign audio_out = audio_mix[16:1];
-
+// Both signals are inverted unsigned samples. Keep mixer headroom.
+wire [15:0] apu = submapper == 5 ? (audio_in >> 2) :
+                  submapper == 4 ? (audio_in >> 1) : audio_in;
+wire [16:0] audio_mix = {1'b0, apu} + {1'b0, n163_out};
+assign audio_out = (!enable || disabled || no_sound) ? audio_in : audio_mix[16:1];
 // savestates
-localparam SAVESTATE_MODULES    = 2;
-wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
-wire [63:0] SS_MAP1;
-wire [63:0] SS_MAP1_BACK;	
 wire [63:0] SaveStateBus_Dout_active = SaveStateBus_wired_or[0] | SaveStateBus_wired_or[1];
 	
 eReg_SavestateV #(SSREG_INDEX_SNDMAP5, 64'h0000000000000000) iREG_SAVESTATE_MAP1 (clk, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[0], SS_MAP1_BACK, SS_MAP1);  
@@ -465,11 +468,12 @@ module namco163_sound(
 	input clk20,
 	input m2,
 	input enable,
+	input disabled,
 	input wr,
 	input [15:0] ain,
 	input [7:0] din,
-	output [7:0] dout,
-	output reg [10:0] out,       //range is 0..0x708
+	output reg [7:0] dout,
+	output reg [15:0] out,
 	// savestates              
 	input       [63:0]  SaveStateBus_Din,
 	input       [ 9:0]  SaveStateBus_Adr,
@@ -483,219 +487,199 @@ module namco163_sound(
 	input         Savestate_MAPRAMRdEn,    
 	input         Savestate_MAPRAMWrEn,    
 	input  [7:0]  Savestate_MAPRAMWriteData,
-	output [7:0]  Savestate_MAPRAMReadData
+	output reg [7:0] Savestate_MAPRAMReadData
 );
 
-reg carry;
+localparam SAVESTATE_MODULES = 4;
+wire [63:0] SS_MAP1, SS_MAP2, SS_MAP3, SS_MAP4;
+wire [63:0] SS_MAP1_BACK, SS_MAP2_BACK, SS_MAP3_BACK, SS_MAP4_BACK;
+
 reg autoinc;
 reg [6:0] ram_ain;
-reg [6:0] ram_aout;
 wire [7:0] ram_dout;
-reg [2:0] ch;
-reg [7:0] cnt_L[7:0];
-reg [7:0] cnt_M[7:0];
-reg [1:0] cnt_H[7:0];
-wire [2:0] sum_H=cnt_H[ch]+ram_dout[1:0]+carry;
-reg [4:0] sample_pos[7:0];
-reg [2:0] cycle;
-reg [3:0] sample;
-wire [7:0] chan_out=sample*ram_dout[3:0];   //sample*vol
-reg [10:0] out_acc;
-wire [10:0] sum=out_acc+chan_out;
-reg addr_lsb;
-wire [7:0] sample_addr=ram_dout+sample_pos[ch];
-reg do_inc;
+wire [7:0] cpu_data;
+wire cpu_port = ain[15:11] == 5'b01001;
+wire cpu_write = m2 && wr && cpu_port && !Savestate_MAPRAMactive;
 
-//ram in
-always@(posedge clk20) begin
-	if (SaveStateBus_load) begin
-		do_inc  <= SS_MAP1[    0];
-		ram_ain <= SS_MAP1[ 7: 1];
-		autoinc <= SS_MAP1[    8];
-	end else if (m2) begin
-		do_inc<= 0;
-		if (do_inc)
-			ram_ain<=ram_ain+1'd1;
-		if(wr & ain[15:11]==5'b11111)           //F800..FFFF
-			{autoinc,ram_ain}<=din;
-		else if(ain[15:11]==5'b01001 & autoinc) //4800..4FFF
-			do_inc<=1;
+// cart_ce precedes cpu_ce by two master clocks. Hold the addressed byte
+// through the CPU read even when the port address auto-increments.
+always @(posedge clk20)
+	if (m2 && cpu_port && !wr) dout <= cpu_data;
+
+always @(posedge clk20) begin
+	if (SaveStateBus_load)
+		{autoinc,ram_ain} <= SS_MAP1[8:1];
+	else if (m2) begin
+		if (wr && ain[15:11] == 5'b11111)
+			{autoinc,ram_ain} <= din;
+		else if (cpu_port && autoinc)
+			ram_ain <= ram_ain + 1'd1;
 	end
 end
 
-//mixer FSM
+// The N163 services one voice every 15 CPU cycles, starting with voice 7.
+// Use the actual phase bytes in shared sound RAM. CPU phase writes and
+// save states then see the same 24-bit accumulator as the oscillator.
+reg [3:0] tick;
+reg [2:0] ch, last;
+reg [17:0] frequency;
+reg [23:0] phase;
+reg [2:0] phase_dirty;
+reg [8:0] length;
+reg phase_carry;
+reg [7:0] index;
+reg [3:0] sample;
+reg signed [10:0] acc;
+reg [6:0] addr;
+reg [7:0] data;
+reg write_phase;
+
+// A shorter waveform can leave the old position several periods out of
+// range. Reduce modulo length during the three phase writeback cycles.
+function automatic [8:0] reduce(input [8:0] x, input [14:0] period);
+	reduce = x >= period ? x - period : x;
+endfunction
+wire [16:0] fraction = {1'b0,phase[15:0]} + {1'b0,frequency[15:0]};
+wire [8:0] position = {1'b0,ram_dout} + frequency[17:16] + fraction[16];
+wire [8:0] partial_pos = {phase_carry,phase[23:16]};
+wire [8:0] step6 = reduce(position, {length,6'b0});
+wire [8:0] step7 = reduce(reduce(partial_pos, {length,5'b0}), {length,4'b0});
+wire [8:0] step8 = reduce(reduce(partial_pos, {length,3'b0}), {length,2'b0});
+wire [8:0] wrapped = reduce(reduce(partial_pos, {length,1'b0}), length);
+
 always @* begin
-	case(cycle)
-		0: ram_aout={1'b1,ch,3'd0};     //freq[7:0]
-		1: ram_aout={1'b1,ch,3'd2};     //freq[15:8]
-		2: ram_aout={1'b1,ch,3'd4};     //length, freq[17:16]
-		3: ram_aout={1'b1,ch,3'd6};     //address
-		4: ram_aout=sample_addr[7:1];   //sample address
-		5: ram_aout={1'b1,ch,3'd7};     //volume
-		default: ram_aout=7'bXXXXXXX;
+	addr = {1'b1,ch,3'd0};
+	data = 0;
+	write_phase = 0;
+	case (tick)
+		0: addr = 7'h7f;
+		1: addr = {1'b1,ch,3'd0};
+		2: addr = {1'b1,ch,3'd1};
+		3: addr = {1'b1,ch,3'd2};
+		4: addr = {1'b1,ch,3'd3};
+		5: addr = {1'b1,ch,3'd4};
+		6: addr = {1'b1,ch,3'd5};
+		7: begin addr = {1'b1,ch,3'd1}; data = phase[7:0];   write_phase = 1; end
+		8: begin addr = {1'b1,ch,3'd3}; data = phase[15:8];  write_phase = 1; end
+		9: begin addr = {1'b1,ch,3'd5}; data = wrapped[7:0]; write_phase = 1; end
+		10: addr = {1'b1,ch,3'd6};
+		11: addr = index[7:1];
+		12: addr = {1'b1,ch,3'd7};
+		default: addr = 0;
 	endcase
 end
 
-reg [3:0] count45,cnt45;
-always@(posedge clk20) begin
-	if (SaveStateBus_load) begin
-		count45 <= SS_MAP1[12: 9];
-	end else if (m2) begin
-		count45<=(count45==14)?4'd0:count45+1'd1;
-	end
-end
+wire signed [4:0] centered = $signed({1'b0,sample}) - 5'sd8;
+wire signed [8:0] voice = centered * $signed({1'b0,ram_dout[3:0]});
 
-always@(posedge clk20) begin
+// Normalize the sum by the number of enabled voices. Scale one DAC step
+// to approximately 20/5000 of the APU range, without a hardware divider.
+reg signed [9:0] gain;
+always @* begin
+	case (last)
+		7: gain = 256;
+		6: gain = 128;
+		5: gain = 85;
+		4: gain = 64;
+		3: gain = 51;
+		2: gain = 43;
+		1: gain = 37;
+		0: gain = 32;
+	endcase
+end
+wire signed [20:0] scaled = acc * gain;
+always @(posedge clk20) begin
 	if (SaveStateBus_load) begin
-		cnt45         <= SS_MAP1[16:13];
-		cycle         <= SS_MAP1[19:17];
-		carry         <= SS_MAP1[   20];
-		addr_lsb      <= SS_MAP1[   21];
-		sample        <= SS_MAP1[25:22];
-		ch            <= SS_MAP1[28:26];
-		out_acc       <= SS_MAP1[39:29];
-		cnt_L[0]      <= SS_MAP2[ 7: 0];
-		cnt_L[1]      <= SS_MAP2[15: 8];
-		cnt_L[2]      <= SS_MAP2[23:16];
-		cnt_L[3]      <= SS_MAP2[31:24];
-		cnt_L[4]      <= SS_MAP2[39:32];
-		cnt_L[5]      <= SS_MAP2[47:40];
-		cnt_L[6]      <= SS_MAP2[55:48];
-		cnt_L[7]      <= SS_MAP2[63:56];
-		cnt_M[0]      <= SS_MAP3[ 7: 0];
-		cnt_M[1]      <= SS_MAP3[15: 8];
-		cnt_M[2]      <= SS_MAP3[23:16];
-		cnt_M[3]      <= SS_MAP3[31:24];
-		cnt_M[4]      <= SS_MAP3[39:32];
-		cnt_M[5]      <= SS_MAP3[47:40];
-		cnt_M[6]      <= SS_MAP3[55:48];
-		cnt_M[7]      <= SS_MAP3[63:56];
-		cnt_H[0]      <= SS_MAP4[ 1: 0];
-		cnt_H[1]      <= SS_MAP4[ 3: 2];
-		cnt_H[2]      <= SS_MAP4[ 5: 4];
-		cnt_H[3]      <= SS_MAP4[ 7: 6];
-		cnt_H[4]      <= SS_MAP4[ 9: 8];
-		cnt_H[5]      <= SS_MAP4[11:10];
-		cnt_H[6]      <= SS_MAP4[13:12];
-		cnt_H[7]      <= SS_MAP4[15:14];
-		sample_pos[0] <= SS_MAP4[20:16];
-		sample_pos[1] <= SS_MAP4[25:21];
-		sample_pos[2] <= SS_MAP4[30:26];
-		sample_pos[3] <= SS_MAP4[35:31];
-		sample_pos[4] <= SS_MAP4[40:36];
-		sample_pos[5] <= SS_MAP4[45:41];
-		sample_pos[6] <= SS_MAP4[50:46];
-		sample_pos[7] <= SS_MAP4[55:51];
-	end else begin
-		cnt45<=count45;
-		if(cnt45[1:0]==0) cycle<=0;             // this gives 45 21.4M clocks per channel
-		else if(cycle!=7) cycle<=cycle+1'd1;
-		case(cycle)
-			1: {carry, cnt_L[ch]}<=cnt_L[ch][7:0]+ram_dout;
-			2: {carry, cnt_M[ch]}<=cnt_M[ch][7:0]+ram_dout+carry;
-			3: begin
-				cnt_H[ch]<=sum_H[1:0];
-				if(sum_H[2])
-					sample_pos[ch]<=(sample_pos[ch]=={ram_dout[4:2]^3'b111,2'b11})?5'd0:(sample_pos[ch]+1'd1);
+		tick      <= SS_MAP1[12:9];
+		ch        <= SS_MAP1[15:13];
+		last      <= SS_MAP1[18:16];
+		acc       <= SS_MAP1[29:19];
+		out       <= SS_MAP1[45:30];
+		index     <= SS_MAP1[53:46];
+		sample    <= SS_MAP1[57:54];
+		phase_dirty <= SS_MAP1[60:58];
+		frequency <= SS_MAP2[17:0];
+		phase     <= SS_MAP2[41:18];
+		length    <= SS_MAP2[50:42];
+		phase_carry <= SS_MAP2[51];
+	end else if (!enable || disabled) begin
+		tick <= 0;
+		ch <= 7;
+		last <= 7;
+		acc <= 0;
+		out <= 16'h8000;
+		phase_dirty <= 0;
+	end else if (m2 && !Savestate_MAPRAMactive) begin
+		tick <= tick == 14 ? 0 : tick + 1'd1;
+		// A CPU phase reset after a byte was fetched must survive writeback.
+		if (tick == 0) phase_dirty <= 0;
+		else if (cpu_write && ram_ain[6:3] == {1'b1,ch}) begin
+			case (ram_ain[2:0])
+				1: if (tick >= 2) phase_dirty[0] <= 1;
+				3: if (tick >= 4) phase_dirty[1] <= 1;
+				5: if (tick >= 6) phase_dirty[2] <= 1;
+			endcase
+		end
+		case (tick)
+			0: if (ch == 7) begin
+				last <= ~ram_dout[6:4];
+				acc <= 0;
 			end
-			4: addr_lsb<=sample_addr[0];
-			5: sample<=addr_lsb?ram_dout[7:4]:ram_dout[3:0];
-			6: begin
-				if(ch==7) begin
-					ch<=~ram_dout[6:4];
-					out_acc<=0;
-					out<=sum;
-				end else begin
-					ch<=ch+1'd1;
-					out_acc<=sum;
-				end
+			1: frequency[7:0] <= ram_dout;
+			2: phase[7:0] <= ram_dout;
+			3: frequency[15:8] <= ram_dout;
+			4: phase[15:8] <= ram_dout;
+			5: begin
+				frequency[17:16] <= ram_dout[1:0];
+				length <= 9'd256 - {ram_dout[7:2],2'b00};
+			end
+			6: {phase_carry,phase} <= {step6,fraction[15:0]};
+			7: {phase_carry,phase[23:16]} <= step7;
+			8: {phase_carry,phase[23:16]} <= step8;
+			9: {phase_carry,phase[23:16]} <= wrapped;
+			10: index <= phase[23:16] + ram_dout;
+			11: sample <= index[0] ? ram_dout[7:4] : ram_dout[3:0];
+			12: acc <= acc + voice;
+			14: begin
+				if (ch == last) out <= 16'h8000 - scaled[15:0];
+				ch <= ch == last ? 3'd7 : ch - 1'd1;
 			end
 		endcase
 	end
 end
 
-wire [6:0] ram_addrB = Savestate_MAPRAMactive ? Savestate_MAPRAMAddr : ram_aout;
-wire       ram_wrenB = Savestate_MAPRAMactive ? Savestate_MAPRAMWrEn : 1'b0;
-wire [7:0] ram_dataB = Savestate_MAPRAMactive ? Savestate_MAPRAMWriteData : 8'b0;
-
+wire phase_we = enable && !disabled && m2 && write_phase &&
+                !phase_dirty[addr[2:1]] && !(cpu_write && ram_ain == addr);
 dpram #(.widthad_a(7)) modtable
 (
 	.clock_a   (clk20),
 	.address_a (ram_ain),
-	.wren_a    (wr & ain[15:11]==5'b01001),
-	.byteena_a (1),
+	.wren_a    (cpu_write),
+	.byteena_a (1'b1),
 	.data_a    (din),
-	.q_a       (dout),
-
+	.q_a       (cpu_data),
 	.clock_b   (clk20),
-	.address_b (ram_addrB),
-	.wren_b    (ram_wrenB),
-	.byteena_b (1),
-	.data_b    (ram_dataB),
+	.address_b (Savestate_MAPRAMactive ? Savestate_MAPRAMAddr : addr),
+	.wren_b    (Savestate_MAPRAMactive ? Savestate_MAPRAMWrEn : phase_we),
+	.byteena_b (1'b1),
+	.data_b    (Savestate_MAPRAMactive ? Savestate_MAPRAMWriteData : data),
 	.q_b       (ram_dout)
 );
 
-// savestate
-always@(posedge clk20) begin
-	if (enable) begin
-		if (Savestate_MAPRAMRdEn) begin
-			Savestate_MAPRAMReadData <= ram_dout;
-		end
-	end else begin
-		Savestate_MAPRAMReadData <= 8'd0;
-	end
+always @(posedge clk20) begin
+	if (!enable) Savestate_MAPRAMReadData <= 0;
+	else if (Savestate_MAPRAMRdEn) Savestate_MAPRAMReadData <= ram_dout;
 end
 
-assign SS_MAP1_BACK[16:13] = cnt45;
-assign SS_MAP1_BACK[19:17] = cycle;
-assign SS_MAP1_BACK[   20] = carry;
-assign SS_MAP1_BACK[   21] = addr_lsb;
-assign SS_MAP1_BACK[25:22] = sample;
-assign SS_MAP1_BACK[28:26] = ch;
-assign SS_MAP1_BACK[39:29] = out_acc;
-assign SS_MAP1_BACK[63:40] = 24'b0; // free to be used
-
-assign SS_MAP2_BACK[ 7: 0] = cnt_L[0];
-assign SS_MAP2_BACK[15: 8] = cnt_L[1];
-assign SS_MAP2_BACK[23:16] = cnt_L[2];
-assign SS_MAP2_BACK[31:24] = cnt_L[3];
-assign SS_MAP2_BACK[39:32] = cnt_L[4];
-assign SS_MAP2_BACK[47:40] = cnt_L[5];
-assign SS_MAP2_BACK[55:48] = cnt_L[6];
-assign SS_MAP2_BACK[63:56] = cnt_L[7];
-assign SS_MAP3_BACK[ 7: 0] = cnt_M[0];
-assign SS_MAP3_BACK[15: 8] = cnt_M[1];
-assign SS_MAP3_BACK[23:16] = cnt_M[2];
-assign SS_MAP3_BACK[31:24] = cnt_M[3];
-assign SS_MAP3_BACK[39:32] = cnt_M[4];
-assign SS_MAP3_BACK[47:40] = cnt_M[5];
-assign SS_MAP3_BACK[55:48] = cnt_M[6];
-assign SS_MAP3_BACK[63:56] = cnt_M[7];
-assign SS_MAP4_BACK[ 1: 0] = cnt_H[0];
-assign SS_MAP4_BACK[ 3: 2] = cnt_H[1];
-assign SS_MAP4_BACK[ 5: 4] = cnt_H[2];
-assign SS_MAP4_BACK[ 7: 6] = cnt_H[3];
-assign SS_MAP4_BACK[ 9: 8] = cnt_H[4];
-assign SS_MAP4_BACK[11:10] = cnt_H[5];
-assign SS_MAP4_BACK[13:12] = cnt_H[6];
-assign SS_MAP4_BACK[15:14] = cnt_H[7];
-assign SS_MAP4_BACK[20:16] = sample_pos[0];
-assign SS_MAP4_BACK[25:21] = sample_pos[1];
-assign SS_MAP4_BACK[30:26] = sample_pos[2];
-assign SS_MAP4_BACK[35:31] = sample_pos[3];
-assign SS_MAP4_BACK[40:36] = sample_pos[4];
-assign SS_MAP4_BACK[45:41] = sample_pos[5];
-assign SS_MAP4_BACK[50:46] = sample_pos[6];
-assign SS_MAP4_BACK[55:51] = sample_pos[7];
-assign SS_MAP4_BACK[63:56] = 8'b0; // free to be used
-
-localparam SAVESTATE_MODULES    = 4;
+assign SS_MAP1_BACK = {3'd0,phase_dirty,sample,index,out,acc,last,ch,tick,autoinc,ram_ain,1'b0};
+assign SS_MAP2_BACK = {12'd0,phase_carry,length,phase,frequency};
+assign SS_MAP3_BACK = 64'd0;
+assign SS_MAP4_BACK = 64'd0;
 wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
-wire [63:0] SS_MAP1, SS_MAP2, SS_MAP3, SS_MAP4;
-wire [63:0] SS_MAP1_BACK, SS_MAP2_BACK, SS_MAP3_BACK, SS_MAP4_BACK;	
+
 wire [63:0] SaveStateBus_Dout_active = SaveStateBus_wired_or[0] | SaveStateBus_wired_or[1] | SaveStateBus_wired_or[2] | SaveStateBus_wired_or[3];
 	
-eReg_SavestateV #(SSREG_INDEX_SNDMAP1, 64'h0000000000000000) iREG_SAVESTATE_MAP1 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[0], SS_MAP1_BACK, SS_MAP1);  
+eReg_SavestateV #(SSREG_INDEX_SNDMAP1, 64'h000020000007e000) iREG_SAVESTATE_MAP1 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[0], SS_MAP1_BACK, SS_MAP1);
 eReg_SavestateV #(SSREG_INDEX_SNDMAP2, 64'h0000000000000000) iREG_SAVESTATE_MAP2 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[1], SS_MAP2_BACK, SS_MAP2);  
 eReg_SavestateV #(SSREG_INDEX_SNDMAP3, 64'h0000000000000000) iREG_SAVESTATE_MAP3 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[2], SS_MAP3_BACK, SS_MAP3);  
 eReg_SavestateV #(SSREG_INDEX_SNDMAP4, 64'h0000000000000000) iREG_SAVESTATE_MAP4 (clk20, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[3], SS_MAP4_BACK, SS_MAP4);  
